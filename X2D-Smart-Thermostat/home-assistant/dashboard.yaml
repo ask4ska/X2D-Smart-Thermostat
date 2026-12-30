@@ -1,0 +1,65 @@
+type: vertical-stack
+cards:
+  - type: entities
+    title: Calefacció
+    show_header_toggle: false
+    entities:
+      - entity: sensor.temperatura_calefaccio
+        name: Temperatura de casa
+      - entity: climate.x2d_esp32_rx_calefaccio_casa
+        name: Termòstat
+      - entity: sensor.x2d_esp32_rx_control_x2d_v11
+        name: Control de la ràdio
+      - type: simple-entity
+        entity: input_boolean.x2d_horari_actiu
+        name: Horari actiu
+  - type: grid
+    columns: 2
+    square: false
+    cards:
+      - type: button
+        name: Dia · Horari
+        icon: mdi:calendar-clock
+        tap_action:
+          action: perform-action
+          perform_action: script.x2d_control
+          data:
+            perfil: Dia
+      - type: button
+        name: Nit fixa
+        icon: mdi:weather-night
+        tap_action:
+          action: perform-action
+          perform_action: script.x2d_control
+          data:
+            perfil: Nit
+      - type: button
+        name: Apagat
+        icon: mdi:power
+        tap_action:
+          action: perform-action
+          perform_action: script.x2d_control
+          data:
+            perfil: Apagat
+      - type: button
+        name: Manual · TYBOX
+        icon: mdi:hand-back-right
+        tap_action:
+          action: perform-action
+          perform_action: script.x2d_control
+          confirmation:
+            text: Aturar el control digital? Comprova les piles del TYBOX i el relé.
+          data:
+            perfil: Manual
+  - type: entities
+    title: Horari diari
+    show_header_toggle: false
+    entities:
+      - entity: input_datetime.x2d_inici_dia
+        name: Comença el dia
+      - entity: input_number.x2d_dia
+        name: Temperatura de dia
+      - entity: input_datetime.x2d_inici_nit
+        name: Comença la nit
+      - entity: input_number.x2d_nit
+        name: Temperatura de nit

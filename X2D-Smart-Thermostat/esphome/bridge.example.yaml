@@ -1,0 +1,150 @@
+# Interface example only. Requires a private radio-local.yaml driver.
+packages:
+  receiver: !include radio-local.yaml
+
+# X2D V12 i V15. Mateix node, credencials, entitats i component de la V11.
+# L'únic estat persistent és el permís per tornar a repòs digital.
+preferences:
+  flash_write_interval: 0s
+
+globals:
+  - id: repos12
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+  - id: revisio12
+    type: bool
+    initial_value: 'true'
+  - id: digital12
+    type: bool
+    initial_value: 'false'
+  - id: inici12
+    type: uint32_t
+    initial_value: '0'
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+
+api:
+  actions:
+    - action: mostra_v11
+      variables:
+        room: float
+      then:
+        - lambda: 'id(cc1101_x2d).sample11(room);'
+  encryption:
+    key: !secret api_key
+  reboot_timeout: 0s
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+binary_sensor:
+  - platform: status
+    name: "Connexió X2D"
+
+button:
+  - platform: template
+    name: "Habilitar control X2D"
+    on_press:
+      - lambda: |-
+          id(revisio12) = false;
+          id(cc1101_x2d).enable11(true);
+          std::string estat = id(cc1101_x2d).status11();
+          id(digital12) = estat == "Preparat" || estat == "Espera 5 min" || estat == "Demanda ON";
+          id(repos12) = id(digital12) && !id(cc1101_x2d).demand11();
+  - platform: template
+    name: "Aturar i bloquejar X2D"
+    on_press:
+      - lambda: |-
+          id(revisio12) = false;
+          id(digital12) = false;
+          id(repos12) = false;
+          id(cc1101_x2d).enable11(false);
+          id(cc1101_x2d).test_off(true);
+
+switch:
+  - platform: template
+    name: "Calefaccio X2D"
+    id: demanda11
+    icon: mdi:radiator
+    restore_mode: DISABLED
+    lambda: 'return id(cc1101_x2d).demand11();'
+    turn_on_action:
+      - lambda: |-
+          if (!id(digital12) || id(revisio12)) return;
+          id(repos12) = false;
+          id(cc1101_x2d).request11(true);
+    turn_off_action:
+      - lambda: 'id(cc1101_x2d).request11(false);'
+
+text_sensor:
+  - platform: homeassistant
+    id: clima12
+    entity_id: climate.x2d_esp32_rx_calefaccio_casa
+    internal: true
+    on_value:
+      then:
+        - lambda: |-
+            if (id(revisio12) && x != "off") {
+              id(revisio12) = false;
+              id(repos12) = false;
+            }
+  - platform: template
+    name: "Control X2D V11"
+    update_interval: 1s
+    lambda: 'return std::string(id(cc1101_x2d).status11());'
+  - platform: template
+    name: "Ultim intent X2D V11"
+    update_interval: 1s
+    lambda: 'return std::string(id(cc1101_x2d).last10());'
+
+  - platform: template
+    name: "Recuperacio X2D V12"
+    update_interval: 2s
+    lambda: |-
+      if (id(revisio12)) return std::string("Comprovant reinici");
+      if (!id(digital12)) return std::string("Cal habilitar o mode manual");
+      if (id(repos12)) return std::string("Repos digital");
+      return std::string("Sense recuperacio automatica");
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          const uint32_t ara = millis();
+          std::string estat = id(cc1101_x2d).status11();
+          if (id(revisio12)) {
+            // Una sola finestra per arrencada. No es recupera cap demanda ON.
+            if (!id(repos12) || ara > 120000u || id(cc1101_x2d).is_failed()) {
+              id(revisio12) = false;
+              id(repos12) = false;
+              return;
+            }
+            if (!api::global_api_server->is_connected(true) || id(clima12).state != "off" || estat != "Deshabilitat") {
+              id(inici12) = 0;
+              return;
+            }
+            if (!id(inici12)) id(inici12) = ara;
+            if (ara - id(inici12) < 35000u) return;
+            id(revisio12) = false;
+            id(cc1101_x2d).enable11(true);
+            estat = id(cc1101_x2d).status11();
+            id(digital12) = estat == "Preparat" || estat == "Espera 5 min";
+            id(repos12) = id(digital12);
+            ESP_LOGI("X2D12", "Reinici: %s", estat.c_str());
+            return;
+          }
+          if (!id(digital12)) return;
+          if (estat == "Preparat" || estat == "Espera 5 min") {
+            id(repos12) = id(clima12).state == "off";
+          } else {
+            id(repos12) = false;
+            if (estat != "Demanda ON" && estat != "Enviant OFF") {
+              id(digital12) = false;
+              id(cc1101_x2d).enable11(false);
+            }
+          }

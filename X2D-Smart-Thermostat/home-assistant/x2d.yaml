@@ -1,0 +1,250 @@
+# Paquet de Home Assistant per al termòstat X2D existent. Hora local de HA.
+input_datetime:
+  x2d_inici_dia:
+    name: X2D inici del dia
+    has_date: false
+    has_time: true
+  x2d_inici_nit:
+    name: X2D inici de la nit
+    has_date: false
+    has_time: true
+
+input_number:
+  x2d_dia:
+    name: X2D temperatura de dia
+    min: 15
+    max: 25
+    step: 0.5
+    mode: box
+    unit_of_measurement: "°C"
+  x2d_nit:
+    name: X2D temperatura de nit
+    min: 15
+    max: 25
+    step: 0.5
+    mode: box
+    unit_of_measurement: "°C"
+
+input_boolean:
+  x2d_configurat:
+    name: X2D ajustos inicialitzats
+  x2d_horari_actiu:
+    name: X2D horari actiu
+
+script:
+  x2d_control:
+    alias: X2D control de calefacció
+    mode: restart
+    fields:
+      perfil:
+        required: true
+        name: Mode
+        selector:
+          select:
+            options: ["Dia", "Nit", "Apagat", "Manual"]
+      graus:
+        name: Temperatura opcional del perfil
+        selector:
+          number:
+            min: 15
+            max: 25
+            step: 0.5
+    sequence:
+      - condition: template
+        value_template: "{{ perfil in ['Dia','Nit','Apagat','Manual'] }}"
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.x2d_horari_actiu
+      - if: "{{ perfil in ['Apagat','Manual'] }}"
+        then:
+          - action: climate.set_hvac_mode
+            continue_on_error: true
+            target:
+              entity_id: climate.x2d_esp32_rx_calefaccio_casa
+            data:
+              hvac_mode: "off"
+          - if: "{{ perfil == 'Manual' }}"
+            then:
+              - action: button.press
+                target:
+                  entity_id: button.x2d_esp32_rx_aturar_i_bloquejar_x2d
+          - stop: Control digital aturat
+      - condition: state
+        entity_id: input_boolean.x2d_configurat
+        state: "on"
+      - condition: template
+        value_template: >-
+          {{ states('climate.x2d_esp32_rx_calefaccio_casa') in ['heat','off']
+             and 5 <= states('sensor.temperatura_calefaccio')|float(-99) < 26
+             and has_value('input_datetime.x2d_inici_dia') and has_value('input_datetime.x2d_inici_nit')
+             and states('input_datetime.x2d_inici_dia') != states('input_datetime.x2d_inici_nit') }}
+      - if: "{{ graus is defined and graus is not none }}"
+        then:
+          - condition: template
+            value_template: "{{ 15 <= graus|float(-1) <= 25 }}"
+          - action: input_number.set_value
+            target:
+              entity_id: "{{ 'input_number.x2d_dia' if perfil == 'Dia' else 'input_number.x2d_nit' }}"
+            data:
+              value: "{{ graus|float }}"
+      # Només una ordre explícita de l'usuari pot habilitar la passarel·la.
+      - if: "{{ is_state('sensor.x2d_esp32_rx_control_x2d_v11','Deshabilitat') }}"
+        then:
+          - action: climate.set_hvac_mode
+            target:
+              entity_id: climate.x2d_esp32_rx_calefaccio_casa
+            data:
+              hvac_mode: "off"
+          - wait_template: "{{ is_state('climate.x2d_esp32_rx_calefaccio_casa','off') }}"
+            timeout: "00:00:05"
+            continue_on_timeout: false
+          - action: button.press
+            target:
+              entity_id: button.x2d_esp32_rx_habilitar_control_x2d
+          - wait_template: "{{ is_state('sensor.x2d_esp32_rx_control_x2d_v11','Preparat') }}"
+            timeout: "00:00:06"
+            continue_on_timeout: false
+      - condition: template
+        value_template: >-
+          {{ is_state('sensor.x2d_esp32_rx_control_x2d_v11','Preparat') or
+             (is_state('sensor.x2d_esp32_rx_control_x2d_v11','Demanda ON')
+             and is_state('climate.x2d_esp32_rx_calefaccio_casa','heat')) }}
+      - variables:
+          objectiu: >-
+            {% set a = states('input_datetime.x2d_inici_dia') %}
+            {% set b = states('input_datetime.x2d_inici_nit') %}
+            {% set h = now().strftime('%H:%M:%S') %}
+            {% set dia = (a <= h < b) if a < b else (h >= a or h < b) %}
+            {{ states('input_number.x2d_dia' if perfil == 'Dia' and dia else 'input_number.x2d_nit')|float(-1) }}
+      - condition: template
+        value_template: "{{ 15 <= objectiu|float(-1) <= 25 }}"
+      - action: climate.set_temperature
+        target:
+          entity_id: climate.x2d_esp32_rx_calefaccio_casa
+        data:
+          temperature: "{{ objectiu }}"
+      - wait_template: "{{ state_attr('climate.x2d_esp32_rx_calefaccio_casa','temperature')|float(-99) == objectiu|float }}"
+        timeout: "00:00:05"
+        continue_on_timeout: false
+      - if: "{{ is_state('climate.x2d_esp32_rx_calefaccio_casa','off') }}"
+        then:
+          - condition: template
+            value_template: "{{ is_state('sensor.x2d_esp32_rx_control_x2d_v11','Preparat') and 5 <= states('sensor.temperatura_calefaccio')|float(-99) < 26 }}"
+          - action: climate.set_hvac_mode
+            target:
+              entity_id: climate.x2d_esp32_rx_calefaccio_casa
+            data:
+              hvac_mode: heat
+      - wait_template: "{{ is_state('climate.x2d_esp32_rx_calefaccio_casa','heat') }}"
+        timeout: "00:00:05"
+        continue_on_timeout: false
+      - if: "{{ perfil == 'Dia' }}"
+        then:
+          - action: input_boolean.turn_on
+            target:
+              entity_id: input_boolean.x2d_horari_actiu
+
+automation:
+  - id: x2d_ha_inici_14
+    alias: X2D valors inicials una sola vegada
+    triggers:
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: state
+        entity_id: input_boolean.x2d_configurat
+        state: "off"
+    actions:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.x2d_inici_dia
+        data:
+          time: "05:50:00"
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.x2d_inici_nit
+        data:
+          time: "23:00:00"
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.x2d_dia
+        data:
+          value: 20
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.x2d_nit
+        data:
+          value: 17
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.x2d_configurat
+
+  - id: x2d_ha_horari_14
+    alias: X2D horari al servidor
+    mode: restart
+    triggers:
+      - trigger: time
+        at:
+          - input_datetime.x2d_inici_dia
+          - input_datetime.x2d_inici_nit
+      - trigger: time_pattern
+        minutes: "/1"
+      - trigger: state
+        entity_id:
+          - input_datetime.x2d_inici_dia
+          - input_datetime.x2d_inici_nit
+          - input_number.x2d_dia
+          - input_number.x2d_nit
+          - input_boolean.x2d_horari_actiu
+          - sensor.x2d_esp32_rx_control_x2d_v11
+    conditions:
+      - condition: state
+        entity_id: input_boolean.x2d_configurat
+        state: "on"
+      - condition: state
+        entity_id: input_boolean.x2d_horari_actiu
+        state: "on"
+      - condition: state
+        entity_id: climate.x2d_esp32_rx_calefaccio_casa
+        state: heat
+      - condition: template
+        value_template: >-
+          {{ states('sensor.x2d_esp32_rx_control_x2d_v11') in ['Preparat','Demanda ON']
+             and 5 <= states('sensor.temperatura_calefaccio')|float(-99) < 26
+             and has_value('input_datetime.x2d_inici_dia') and has_value('input_datetime.x2d_inici_nit')
+             and states('input_datetime.x2d_inici_dia') != states('input_datetime.x2d_inici_nit') }}
+    actions:
+      - variables:
+          objectiu: >-
+            {% set a = states('input_datetime.x2d_inici_dia') %}
+            {% set b = states('input_datetime.x2d_inici_nit') %}
+            {% set h = now().strftime('%H:%M:%S') %}
+            {% set dia = (a <= h < b) if a < b else (h >= a or h < b) %}
+            {{ states('input_number.x2d_dia' if dia else 'input_number.x2d_nit')|float(-1) }}
+      - condition: template
+        value_template: >-
+          {{ 15 <= objectiu|float(-1) <= 25 and
+             state_attr('climate.x2d_esp32_rx_calefaccio_casa','temperature')|float(-99) != objectiu|float }}
+      - action: climate.set_temperature
+        target:
+          entity_id: climate.x2d_esp32_rx_calefaccio_casa
+        data:
+          temperature: "{{ objectiu }}"
+
+  - id: x2d_ha_off_14
+    alias: X2D cancel·lar horari en apagar el termòstat
+    triggers:
+      - trigger: state
+        entity_id: climate.x2d_esp32_rx_calefaccio_casa
+        to: "off"
+    conditions:
+      - condition: state
+        entity_id: climate.x2d_esp32_rx_calefaccio_casa
+        state: "off"
+      - condition: state
+        entity_id: script.x2d_control
+        state: "off"
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.x2d_horari_actiu

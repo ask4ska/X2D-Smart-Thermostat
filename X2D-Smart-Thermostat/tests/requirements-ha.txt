@@ -1,0 +1,4 @@
+# Isolated test fixture only, CPython 3.12
+homeassistant==2024.12.5
+habluetooth<4
+bluetooth-data-tools<1.23

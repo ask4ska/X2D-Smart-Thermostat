@@ -1,0 +1,23 @@
+alias: X2D V11 - Temperatura i supervisio
+description: Envia la lectura al controlador. No activa la calefaccio.
+triggers:
+  - trigger: time_pattern
+    seconds: "/30"
+  - trigger: state
+    entity_id: sensor.temperatura_calefaccio
+actions:
+  - action: esphome.x2d_esp32_mostra_v11
+    data:
+      room: >-
+        {% set t = states('sensor.temperatura_calefaccio') %}
+        {% set ac = states['climate.ac_example'] %}
+        {% if has_value('climate.ac_example') and is_number(t)
+              and ac is defined and ac is not none
+              and 0 <= as_timestamp(now()) - as_timestamp(ac.last_reported, 0) < 900
+              and is_number(state_attr('climate.ac_example', 'current_temperature'))
+              and ((t | float) - (state_attr('climate.ac_example', 'current_temperature') | float)) | abs < 0.2 %}
+          {{ t | float }}
+        {% else %}
+          -99
+        {% endif %}
+mode: restart

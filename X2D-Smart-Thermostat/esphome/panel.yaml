@@ -1,0 +1,1535 @@
+# Living Room Panel V14. Horari gestionat per Home Assistant.
+substitutions:
+  termic: "climate.x2d_esp32_rx_calefaccio_casa"
+  centraleta: "sensor.x2d_esp32_rx_control_x2d_v11"
+  habilitar: "button.x2d_esp32_rx_habilitar_control_x2d"
+  bloquejar: "button.x2d_esp32_rx_aturar_i_bloquejar_x2d"
+
+esphome:
+  name: x2d-panel
+  friendly_name: Living Room Panel
+  min_version: 2026.4.0
+  name_add_mac_suffix: false
+
+esp32:
+  variant: esp32
+  framework:
+    type: esp-idf
+
+logger:
+api:
+  encryption:
+    key: !secret panel_api_key
+ota:
+  - platform: esphome
+    password: !secret panel_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+output:
+  - platform: ledc
+    pin: GPIO21
+    id: backlight_pwm
+
+light:
+  - platform: monochromatic
+    output: backlight_pwm
+    name: "Screen Brightness"
+    id: backlight
+    gamma_correct: 1.0
+    restore_mode: ALWAYS_ON
+
+spi:
+  - id: display_spi
+    clk_pin: GPIO14
+    mosi_pin: GPIO13
+  - id: touch_spi
+    clk_pin: GPIO25
+    mosi_pin: GPIO32
+    miso_pin: GPIO39
+
+display:
+  - platform: mipi_spi
+    model: ESP32-2432S028
+    spi_id: display_spi
+    id: pantalla
+    data_rate: 20MHz
+    color_depth: 16
+    auto_clear_enabled: false
+    update_interval: never
+
+touchscreen:
+  - platform: xpt2046
+    id: tactil
+    spi_id: touch_spi
+    display: pantalla
+    cs_pin: GPIO33
+    interrupt_pin: GPIO36
+    update_interval: 50ms
+    threshold: 400
+    transform:
+      swap_xy: false
+      mirror_x: true
+      mirror_y: false
+    calibration:
+      x_min: 350
+      x_max: 3950
+      y_min: 300
+      y_max: 3800
+    on_touch:
+      - lambda: |-
+          ESP_LOGI("TOUCH", "x=%d y=%d raw_x=%d raw_y=%d",
+            touch.x, touch.y, touch.x_raw, touch.y_raw);
+
+time:
+  - platform: homeassistant
+    id: hora_casa
+    timezone: Europe/Madrid
+    on_time_sync:
+      - script.execute: actualitza_rellotge
+      - if:
+          condition:
+            lvgl.page.is_showing: salvapantalles
+          then:
+            - script.execute: brillantor_repos
+    on_time:
+      - seconds: 0
+        then:
+          - script.execute: actualitza_rellotge
+      - seconds: 0
+        minutes: 0
+        hours: "7,23"
+        then:
+          - if:
+              condition:
+                lvgl.page.is_showing: salvapantalles
+              then:
+                - script.execute: brillantor_repos
+
+# Weather icons: only the required glyphs are embedded in the firmware.
+font:
+  - file: "https://github.com/Templarian/MaterialDesign-Webfont/raw/v7.4.47/fonts/materialdesignicons-webfont.ttf"
+    id: weather_icons
+    size: 72
+    bpp: 4
+    glyphsets: []
+    glyphs:
+      - "\U000F0599" # sunny
+      - "\U000F0594" # clear-night
+      - "\U000F0595" # partlycloudy
+      - "\U000F0590" # cloudy
+      - "\U000F0597" # rainy
+      - "\U000F0596" # pouring
+      - "\U000F0591" # fog
+      - "\U000F0598" # snowy
+      - "\U000F067F" # snowy-rainy
+      - "\U000F059D" # windy
+      - "\U000F059E" # windy-variant
+      - "\U000F0592" # hail
+      - "\U000F0593" # lightning
+      - "\U000F067E" # lightning-rainy
+      - "\U000F0F2F" # exceptional
+      - "\U000F05D6" # unavailable
+
+globals:
+  - id: nit_sel
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+  - id: error14
+    type: bool
+    initial_value: 'false'
+  - id: edit14
+    type: float
+    initial_value: '-1'
+  - id: tria14
+    type: bool
+    initial_value: 'false'
+  - id: cedint12
+    type: bool
+    initial_value: 'false'
+  - id: manual12_pendent
+    type: bool
+    initial_value: 'false'
+
+interval:
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            or:
+              - lvgl.page.is_showing: cal_x2d
+              - lvgl.page.is_showing: cedir12
+          then:
+            - script.execute: dibuix_x2d
+
+text_sensor:
+  - platform: homeassistant
+    id: horari14
+    entity_id: input_boolean.x2d_horari_actiu
+    internal: true
+  - platform: homeassistant
+    id: config14
+    entity_id: input_boolean.x2d_configurat
+    internal: true
+  - platform: homeassistant
+    id: inici14
+    entity_id: input_datetime.x2d_inici_dia
+    internal: true
+  - platform: homeassistant
+    id: fi14
+    entity_id: input_datetime.x2d_inici_nit
+    internal: true
+  - platform: homeassistant
+    id: ordre_original12
+    entity_id: sensor.x2d_esp32_rx_demanda_calefaccio_x2d
+    internal: true
+  - platform: homeassistant
+    id: estat_cal12
+    entity_id: ${termic}
+    internal: true
+  - platform: homeassistant
+    id: control12
+    entity_id: ${centraleta}
+    internal: true
+  - platform: homeassistant
+    id: estat_tv
+    entity_id: light.tv_example
+    internal: true
+    on_value:
+      - lvgl.label.update:
+          id: text_tv
+          text: !lambda |-
+            if (x == "on") return std::string("ON");
+            if (x == "off") return std::string("OFF");
+            return std::string("UNAVAILABLE");
+      - lvgl.widget.update:
+          id: boto_tv
+          bg_color: !lambda |-
+            return lv_color_hex(x == "on" ? 0x2563EB : 0x374151);
+  - platform: homeassistant
+    id: estat_bombeta
+    entity_id: light.room_example
+    internal: true
+    on_value:
+      - lvgl.label.update:
+          id: text_bombeta
+          text: !lambda |-
+            if (x == "on") return std::string("ON");
+            if (x == "off") return std::string("OFF");
+            return std::string("UNAVAILABLE");
+      - lvgl.widget.update:
+          id: boto_bombeta
+          bg_color: !lambda |-
+            return lv_color_hex(x == "on" ? 0xA16207 : 0x374151);
+  - platform: homeassistant
+    id: estat_clima
+    entity_id: climate.ac_example
+    internal: true
+    on_value:
+      - lvgl.label.update:
+          id: text_clima
+          text: !lambda |-
+            if (x == "off") return std::string("Mode: Off");
+            if (x == "heat") return std::string("Mode: Heating");
+            if (x == "cool") return std::string("Mode: Cooling");
+            if (x == "fan_only") return std::string("Mode: Fan");
+            if (x == "dry") return std::string("Mode: Dry");
+            if (x == "auto") return std::string("Mode: Auto");
+            if (x == "heat_cool") return std::string("Mode: Heat/Cool");
+            return std::string("Unavailable");
+  - platform: homeassistant
+    id: estat_temps
+    entity_id: weather.home_example
+    internal: true
+    on_value:
+      - lvgl.label.update:
+          id: text_temps
+          text: !lambda |-
+            if (x == "sunny") return std::string("Sunny");
+            if (x == "clear-night") return std::string("Clear night");
+            if (x == "partlycloudy") return std::string("Partly cloudy");
+            if (x == "cloudy") return std::string("Cloudy");
+            if (x == "rainy") return std::string("Rainy");
+            if (x == "pouring") return std::string("Heavy rain");
+            if (x == "fog") return std::string("Foggy");
+            if (x == "snowy") return std::string("Snow");
+            if (x == "snowy-rainy") return std::string("Sleet");
+            if (x == "windy") return std::string("Windy");
+            if (x == "windy-variant") return std::string("Windy and cloudy");
+            if (x == "hail") return std::string("Hail");
+            if (x == "lightning") return std::string("Thunderstorm");
+            if (x == "lightning-rainy") return std::string("Thunder and rain");
+            if (x == "exceptional") return std::string("Exceptional weather");
+            return std::string("Weather unavailable");
+      - lvgl.label.update:
+          id: weather_symbol
+          text: !lambda |-
+            if (x == "sunny") return std::string("\U000F0599");
+            if (x == "clear-night") return std::string("\U000F0594");
+            if (x == "partlycloudy") return std::string("\U000F0595");
+            if (x == "cloudy") return std::string("\U000F0590");
+            if (x == "rainy") return std::string("\U000F0597");
+            if (x == "pouring") return std::string("\U000F0596");
+            if (x == "fog") return std::string("\U000F0591");
+            if (x == "snowy") return std::string("\U000F0598");
+            if (x == "snowy-rainy") return std::string("\U000F067F");
+            if (x == "windy") return std::string("\U000F059D");
+            if (x == "windy-variant") return std::string("\U000F059E");
+            if (x == "hail") return std::string("\U000F0592");
+            if (x == "lightning") return std::string("\U000F0593");
+            if (x == "lightning-rainy") return std::string("\U000F067E");
+            if (x == "exceptional") return std::string("\U000F0F2F");
+            return std::string("\U000F05D6");
+          text_color: !lambda |-
+            if (x == "sunny") return lv_color_hex(0xFBBF24);
+            if (x == "clear-night") return lv_color_hex(0xC4B5FD);
+            if (x == "partlycloudy") return lv_color_hex(0xFCD34D);
+            if (x == "cloudy") return lv_color_hex(0xCBD5E1);
+            if (x == "rainy") return lv_color_hex(0x60A5FA);
+            if (x == "pouring") return lv_color_hex(0x60A5FA);
+            if (x == "fog") return lv_color_hex(0x94A3B8);
+            if (x == "snowy") return lv_color_hex(0xE0F2FE);
+            if (x == "snowy-rainy") return lv_color_hex(0xBAE6FD);
+            if (x == "windy") return lv_color_hex(0x99F6E4);
+            if (x == "windy-variant") return lv_color_hex(0x99F6E4);
+            if (x == "hail") return lv_color_hex(0xBAE6FD);
+            if (x == "lightning") return lv_color_hex(0xFBBF24);
+            if (x == "lightning-rainy") return lv_color_hex(0xFBBF24);
+            if (x == "exceptional") return lv_color_hex(0xFCA5A5);
+            return lv_color_hex(0x94A3B8);
+
+sensor:
+  - platform: homeassistant
+    id: dia14
+    entity_id: input_number.x2d_dia
+    internal: true
+  - platform: homeassistant
+    id: nit14
+    entity_id: input_number.x2d_nit
+    internal: true
+  - platform: homeassistant
+    id: edat_original12
+    entity_id: sensor.x2d_esp32_rx_antiguitat_demanda_x2d
+    internal: true
+  - platform: homeassistant
+    id: real12
+    entity_id: sensor.temperatura_calefaccio
+    internal: true
+  - platform: homeassistant
+    id: ha_objectiu12
+    entity_id: ${termic}
+    attribute: temperature
+    internal: true
+  - platform: homeassistant
+    id: brillantor_tv
+    entity_id: light.tv_example
+    attribute: brightness
+    internal: true
+    on_value:
+      - lvgl.slider.update:
+          id: slider_tv
+          value: !lambda |-
+            return isnan(x) ? 0 : int(roundf(x * 100.0f / 255.0f));
+  - platform: homeassistant
+    id: brillantor_bombeta
+    entity_id: light.room_example
+    attribute: brightness
+    internal: true
+    on_value:
+      - lvgl.slider.update:
+          id: slider_bombeta
+          value: !lambda |-
+            return isnan(x) ? 0 : int(roundf(x * 100.0f / 255.0f));
+  - platform: homeassistant
+    id: temperatura_exterior
+    entity_id: weather.home_example
+    attribute: temperature
+    internal: true
+    on_value:
+      - lvgl.label.update:
+          id: text_exterior
+          text: !lambda |-
+            if (isnan(x)) return std::string("--.- °C");
+            char buf[40];
+            snprintf(buf, sizeof(buf), "%.1f °C", x);
+            return std::string(buf);
+  - platform: homeassistant
+    id: temperatura_interior
+    entity_id: climate.ac_example
+    attribute: current_temperature
+    internal: true
+    on_value:
+      - lvgl.label.update:
+          id: text_interior
+          text: !lambda |-
+            if (isnan(x)) return std::string("Indoor: --.- °C");
+            char buf[40];
+            snprintf(buf, sizeof(buf), "Indoor: %.1f °C", x);
+            return std::string(buf);
+  - platform: homeassistant
+    id: temperatura_objectiu
+    entity_id: climate.ac_example
+    attribute: temperature
+    internal: true
+    on_value:
+      - lvgl.label.update:
+          id: text_objectiu
+          text: !lambda |-
+            if (isnan(x)) return std::string("--.- °C");
+            char buf[40];
+            snprintf(buf, sizeof(buf), "%.1f °C", x);
+            return std::string(buf);
+  - platform: homeassistant
+    id: temperatura_minima
+    entity_id: climate.ac_example
+    attribute: min_temp
+    internal: true
+  - platform: homeassistant
+    id: temperatura_maxima
+    entity_id: climate.ac_example
+    attribute: max_temp
+    internal: true
+
+script:
+  - id: dibuix_x2d
+    then:
+      - lambda: |-
+          const bool nit = id(nit_sel);
+          const bool ha = api::global_api_server->is_connected_with_state_subscription();
+          auto &c = id(control12).state;
+          auto &m = id(estat_cal12).state;
+          float t = id(real12).state;
+          float obj = id(ha_objectiu12).state;
+          char buf[64];
+          if (ha && std::isfinite(t)) snprintf(buf,sizeof(buf),"Casa  %.1f °C", t);
+          else snprintf(buf,sizeof(buf),"Casa  --.- °C");
+          lv_label_set_text(id(ambient12),buf);
+          const float v=id(edit14)>=15?id(edit14):(nit?id(nit14).state:id(dia14).state);
+          if (ha && id(inici14).state.size()==8 && id(fi14).state.size()==8) {
+            snprintf(buf,sizeof(buf),"Dia %.5s-%.5s",id(inici14).state.c_str(),id(fi14).state.c_str());
+            lv_label_set_text(id(txt_dia12),buf);
+          } else lv_label_set_text(id(txt_dia12),"Dia / HA");
+          if (ha && std::isfinite(v)) snprintf(buf,sizeof(buf),"%.1f °C",v);
+          else snprintf(buf,sizeof(buf),"--.- °C");
+          lv_label_set_text(id(valor12),buf);
+          lv_obj_set_style_bg_color(id(dia12), lv_color_hex(nit?0x263244:0xA74514),0);
+          lv_obj_set_style_bg_color(id(nit12), lv_color_hex(nit?0x4749A3:0x263244),0);
+          const char *btn = nit?"Aplicar nit fixa":"Aplicar horari";
+          const char *note = "";
+          if (!ha) note="Sense connexio amb HA";
+          else if (id(cedint12)) note="Espera 10 s. Comprova el rele";
+          else if (id(config14).state!="on") note="Revisa el paquet X2D a HA";
+          else if (id(aplicar_x2d).is_running()) note="Aplicant...";
+          else if (c=="Deshabilitat") note=id(manual12_pendent)?"Manual: comprova el TYBOX":"Bloquejat. Aplicar habilita X2D";
+          else if (id(error14) && (c=="Preparat" || c=="Demanda ON")) note="Revisa HA i torna a aplicar";
+          else if (c=="Preparat") note="X2D preparat";
+          else if (c=="Demanda ON") note="Calefaccio sol.licitada";
+          else if (c=="Espera 5 min") note="Pausa: espera i torna a aplicar";
+          else if (c=="Enviant OFF") note="Enviant OFF";
+          else if (c=="Sense temperatura valida") note="Sense temperatura valida";
+          else note="Revisa X2D / ID de sensor";
+          if (!ha || (m!="heat" && m!="off")) snprintf(buf,sizeof(buf),"Termostat no disponible");
+          else if (m=="off") snprintf(buf,sizeof(buf),"Termostat HA apagat");
+          else if (std::isfinite(obj)) snprintf(buf,sizeof(buf),"%s   HA %.1f °C",id(horari14).state=="on"?"Horari":"Sense horari",obj);
+          else snprintf(buf,sizeof(buf),"Sense consigna HA");
+          lv_label_set_text(id(estat12),buf);
+          lv_label_set_text(id(nota12),note);
+          lv_label_set_text(id(txt_aplicar12),btn);
+          float edat = id(edat_original12).state;
+          auto &ordre = id(ordre_original12).state;
+          if (!ha) snprintf(buf,sizeof(buf),"Sense connexio amb HA");
+          else if (!std::isfinite(edat) || edat<0 || (ordre!="ON" && ordre!="OFF"))
+            snprintf(buf,sizeof(buf),"TYBOX   Sense dades de radio");
+          else snprintf(buf,sizeof(buf),"Darrera ordre TYBOX   %s   fa %.0f s",ordre.c_str(),edat);
+          lv_label_set_text(id(ultim_tybox),buf);
+
+  - id: aplicar_x2d
+    mode: single
+    then:
+      - if:
+          condition:
+            and:
+              - api.connected:
+                  state_subscription_only: true
+              - lambda: |-
+                  if (id(cedint12) || id(config14).state!="on") return false;
+                  id(tria14)=id(nit_sel);
+                  if (!(id(edit14)>=15)) id(edit14)=id(tria14)?id(nit14).state:id(dia14).state;
+                  return id(edit14)>=15 && id(edit14)<=25;
+          then:
+            - lambda: id(error14)=true; id(manual12_pendent)=false;
+            - homeassistant.action:
+                action: script.x2d_control
+                data_template:
+                  perfil: "{{ opcio }}"
+                  graus: "{{ valor | float }}"
+                variables:
+                  opcio: !lambda return std::string(id(tria14)?"Nit":"Dia");
+                  valor: !lambda return std::to_string(id(edit14));
+            - wait_until:
+                condition:
+                  lambda: |-
+                    return id(estat_cal12).state=="heat" &&
+                      id(horari14).state==(id(tria14)?"off":"on") &&
+                      fabsf((id(tria14)?id(nit14).state:id(dia14).state)-id(edit14))<0.05f &&
+                      (id(control12).state=="Preparat" || id(control12).state=="Demanda ON");
+                timeout: 12s
+            - lambda: |-
+                id(error14)=!(id(estat_cal12).state=="heat" &&
+                  id(horari14).state==(id(tria14)?"off":"on") &&
+                  fabsf((id(tria14)?id(nit14).state:id(dia14).state)-id(edit14))<0.05f);
+                id(edit14)=-1;
+  - id: apagar_x2d
+    then:
+      - script.stop: aplicar_x2d
+      - lambda: id(edit14)=-1; id(error14)=false;
+      - homeassistant.action:
+          action: script.x2d_control
+          data:
+            perfil: Apagat
+      - homeassistant.action:
+          action: climate.set_hvac_mode
+          data:
+            entity_id: ${termic}
+            hvac_mode: "off"
+  - id: manual_x2d
+    mode: single
+    then:
+      - script.stop: aplicar_x2d
+      - lvgl.page.show: cal_x2d
+      - if:
+          condition:
+            api.connected:
+              state_subscription_only: true
+          then:
+            - lambda: id(cedint12)=true; id(manual12_pendent)=true; id(edit14)=-1;
+            - homeassistant.action:
+                action: script.x2d_control
+                data:
+                  perfil: Manual
+            - delay: 10s
+            - lambda: id(cedint12)=false;
+  - id: actualitza_rellotge
+    then:
+      - lvgl.label.update:
+          id: text_hora
+          text: !lambda |-
+            auto ara = id(hora_casa).now();
+            if (!ara.is_valid()) return std::string("--:--");
+            return ara.strftime("%H:%M");
+
+  - id: brillantor_repos
+    then:
+      - light.turn_on:
+          id: backlight
+          brightness: !lambda |-
+            auto ara = id(hora_casa).now();
+            if (ara.is_valid() && (ara.hour >= 23 || ara.hour < 7))
+              return 0.05f;
+            return 0.20f;
+          transition_length: 1s
+
+  - id: mostra_rellotge
+    then:
+      - script.execute: actualitza_rellotge
+      - lvgl.page.show:
+          id: salvapantalles
+          animation: FADE_IN
+          time: 150ms
+      - script.execute: brillantor_repos
+
+  - id: despertar_pantalla
+    then:
+      - light.turn_on:
+          id: backlight
+          brightness: 80%
+          transition_length: 300ms
+      - lvgl.page.show:
+          id: principal
+          animation: FADE_IN
+          time: 150ms
+
+  - id: canviar_temperatura
+    parameters:
+      delta: int
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return !isnan(id(temperatura_objectiu).state)
+                && !isnan(id(temperatura_minima).state)
+                && !isnan(id(temperatura_maxima).state);
+          then:
+            - homeassistant.action:
+                action: climate.set_temperature
+                data:
+                  entity_id: climate.ac_example
+                data_template:
+                  temperature: "{{ nova_temp }}"
+                variables:
+                  nova_temp: !lambda |-
+                    float t = id(temperatura_objectiu).state + delta;
+                    t = std::max(t, id(temperatura_minima).state);
+                    t = std::min(t, id(temperatura_maxima).state);
+                    return std::to_string(t);
+
+lvgl:
+  rotation: 90
+  buffer_size: 25%
+  displays:
+    - pantalla
+  touchscreens:
+    - touchscreen_id: tactil
+  on_boot:
+    - light.turn_on:
+        id: backlight
+        brightness: 80%
+  on_idle:
+    - timeout: 30s
+      then:
+        - if:
+            condition:
+              not:
+                lvgl.page.is_showing: salvapantalles
+            then:
+              - script.execute: mostra_rellotge
+  pages:
+    - id: principal
+      bg_color: 0x111827
+      pad_all: 0
+      scrollable: false
+      widgets:
+        - button:
+            id: clock_lights
+            x: 8
+            y: 5
+            width: 74
+            height: 43
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            shadow_width: 0
+            bg_color: 0x334155
+            scrollable: false
+            pressed:
+              bg_color: 0x475569
+              border_color: 0xFFFFFF
+              border_width: 2
+            widgets:
+              - label:
+                  id: txt_clock_lights
+                  align: CENTER
+                  text: "Clock"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - script.execute: mostra_rellotge
+        - button:
+            id: climate_nav
+            x: 88
+            y: 5
+            width: 86
+            height: 43
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            shadow_width: 0
+            bg_color: 0x1D4ED8
+            scrollable: false
+            pressed:
+              bg_color: 0x475569
+              border_color: 0xFFFFFF
+              border_width: 2
+            widgets:
+              - label:
+                  id: txt_climate_nav
+                  align: CENTER
+                  text: "A/C"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - lvgl.page.show: termostat
+        - button:
+            id: nav_x2d
+            x: 180
+            y: 5
+            width: 132
+            height: 43
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            shadow_width: 0
+            bg_color: 0xA63B18
+            scrollable: false
+            pressed:
+              bg_color: 0x475569
+              border_color: 0xFFFFFF
+              border_width: 2
+            widgets:
+              - label:
+                  id: txt_nav_x2d
+                  align: CENTER
+                  text: "Calefaccio"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - lvgl.page.show: cal_x2d
+              - script.execute: dibuix_x2d
+        - button:
+            id: boto_tv
+            x: 10
+            y: 60
+            width: 145
+            height: 105
+            radius: 15
+            pad_all: 0
+            border_width: 0
+            bg_color: 0x374151
+            scrollable: false
+            pressed:
+              bg_color: 0x64748B
+              border_color: 0xFFFFFF
+              border_width: 3
+            widgets:
+              - label:
+                  y: -15
+                  align: CENTER
+                  text: "TV LED"
+                  text_font: montserrat_20
+                  text_color: 0xFFFFFF
+                  clickable: false
+              - label:
+                  id: text_tv
+                  y: 18
+                  align: CENTER
+                  text: "CONNECTING"
+                  text_font: montserrat_14
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - homeassistant.action:
+                  action: light.toggle
+                  data:
+                    entity_id: light.tv_example
+        - button:
+            id: boto_bombeta
+            x: 165
+            y: 60
+            width: 145
+            height: 105
+            radius: 15
+            pad_all: 0
+            border_width: 0
+            bg_color: 0x374151
+            scrollable: false
+            pressed:
+              bg_color: 0x64748B
+              border_color: 0xFFFFFF
+              border_width: 3
+            widgets:
+              - label:
+                  y: -15
+                  align: CENTER
+                  text: "Bulb"
+                  text_font: montserrat_20
+                  text_color: 0xFFFFFF
+                  clickable: false
+              - label:
+                  id: text_bombeta
+                  y: 18
+                  align: CENTER
+                  text: "CONNECTING"
+                  text_font: montserrat_14
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - homeassistant.action:
+                  action: light.toggle
+                  data:
+                    entity_id: light.room_example
+        - slider:
+            id: slider_tv
+            x: 20
+            y: 190
+            width: 125
+            height: 18
+            min_value: 0
+            max_value: 100
+            value: 0
+            ext_click_area: 10
+            indicator:
+              bg_color: 0x60A5FA
+            knob:
+              bg_color: 0xFFFFFF
+              pressed:
+                bg_color: 0x60A5FA
+                border_width: 2
+                border_color: 0xFFFFFF
+            on_release:
+              - homeassistant.action:
+                  action: light.turn_on
+                  data:
+                    entity_id: light.tv_example
+                    brightness_pct: !lambda return int(x);
+        - label:
+            x: 40
+            y: 218
+            text: "Brightness"
+            text_font: montserrat_14
+            text_color: 0x94A3B8
+            clickable: false
+        - slider:
+            id: slider_bombeta
+            x: 175
+            y: 190
+            width: 125
+            height: 18
+            min_value: 0
+            max_value: 100
+            value: 0
+            ext_click_area: 10
+            indicator:
+              bg_color: 0xFBBF24
+            knob:
+              bg_color: 0xFFFFFF
+              pressed:
+                bg_color: 0xFBBF24
+                border_width: 2
+                border_color: 0xFFFFFF
+            on_release:
+              - homeassistant.action:
+                  action: light.turn_on
+                  data:
+                    entity_id: light.room_example
+                    brightness_pct: !lambda return int(x);
+        - label:
+            x: 195
+            y: 218
+            text: "Brightness"
+            text_font: montserrat_14
+            text_color: 0x94A3B8
+            clickable: false
+    - id: termostat
+      bg_color: 0x111827
+      pad_all: 0
+      scrollable: false
+      widgets:
+        - label:
+            x: 8
+            y: 16
+            text: "CLIMATE"
+            text_font: montserrat_16
+            text_color: 0xFFFFFF
+            clickable: false
+        - button:
+            id: clock_climate
+            x: 108
+            y: 5
+            width: 92
+            height: 43
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            bg_color: 0x334155
+            scrollable: false
+            pressed:
+              bg_color: 0x64748B
+              border_color: 0xFFFFFF
+              border_width: 3
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "Clock"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - logger.log: "Clock button clicked"
+              - script.execute: mostra_rellotge
+        - button:
+            id: back_nav
+            x: 210
+            y: 5
+            width: 100
+            height: 43
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            bg_color: 0x374151
+            scrollable: false
+            pressed:
+              bg_color: 0x64748B
+              border_color: 0xFFFFFF
+              border_width: 3
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "Back"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - logger.log: "Back button clicked"
+              - lvgl.page.show:
+                  id: principal
+                  animation: FADE_IN
+                  time: 150ms
+        - label:
+            id: text_interior
+            y: 53
+            align: TOP_MID
+            text: "Indoor: --.- °C"
+            text_font: montserrat_16
+            text_color: 0x94A3B8
+            clickable: false
+        - button:
+            id: temp_down
+            x: 12
+            y: 79
+            width: 56
+            height: 45
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            bg_color: 0x374151
+            scrollable: false
+            pressed:
+              bg_color: 0x64748B
+              border_color: 0xFFFFFF
+              border_width: 3
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "-"
+                  text_font: montserrat_28
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - script.execute:
+                  id: canviar_temperatura
+                  delta: -1
+        - button:
+            id: temp_up
+            x: 252
+            y: 79
+            width: 56
+            height: 45
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            bg_color: 0x374151
+            scrollable: false
+            pressed:
+              bg_color: 0x64748B
+              border_color: 0xFFFFFF
+              border_width: 3
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "+"
+                  text_font: montserrat_28
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - script.execute:
+                  id: canviar_temperatura
+                  delta: 1
+        - label:
+            id: text_objectiu
+            y: 81
+            align: TOP_MID
+            text: "--.- °C"
+            text_font: montserrat_32
+            text_color: 0xFFFFFF
+            clickable: false
+        - label:
+            id: text_clima
+            y: 129
+            align: TOP_MID
+            text: "Connecting..."
+            text_font: montserrat_14
+            text_color: 0xCBD5E1
+            clickable: false
+        - button:
+            id: mode_heat
+            x: 10
+            y: 151
+            width: 96
+            height: 37
+            radius: 8
+            pad_all: 0
+            border_width: 0
+            bg_color: 0x9A3412
+            scrollable: false
+            pressed:
+              bg_color: 0x64748B
+              border_color: 0xFFFFFF
+              border_width: 3
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "Heat"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - homeassistant.action:
+                  action: climate.set_hvac_mode
+                  data:
+                    entity_id: climate.ac_example
+                    hvac_mode: "heat"
+        - button:
+            id: mode_cool
+            x: 112
+            y: 151
+            width: 96
+            height: 37
+            radius: 8
+            pad_all: 0
+            border_width: 0
+            bg_color: 0x1D4ED8
+            scrollable: false
+            pressed:
+              bg_color: 0x64748B
+              border_color: 0xFFFFFF
+              border_width: 3
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "Cool"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - homeassistant.action:
+                  action: climate.set_hvac_mode
+                  data:
+                    entity_id: climate.ac_example
+                    hvac_mode: "cool"
+        - button:
+            id: mode_off
+            x: 214
+            y: 151
+            width: 96
+            height: 37
+            radius: 8
+            pad_all: 0
+            border_width: 0
+            bg_color: 0x475569
+            scrollable: false
+            pressed:
+              bg_color: 0x64748B
+              border_color: 0xFFFFFF
+              border_width: 3
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "Off"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - homeassistant.action:
+                  action: climate.set_hvac_mode
+                  data:
+                    entity_id: climate.ac_example
+                    hvac_mode: "off"
+        - button:
+            id: mode_fan
+            x: 10
+            y: 194
+            width: 147
+            height: 37
+            radius: 8
+            pad_all: 0
+            border_width: 0
+            bg_color: 0x0E7490
+            scrollable: false
+            pressed:
+              bg_color: 0x64748B
+              border_color: 0xFFFFFF
+              border_width: 3
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "Fan"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - homeassistant.action:
+                  action: climate.set_hvac_mode
+                  data:
+                    entity_id: climate.ac_example
+                    hvac_mode: "fan_only"
+        - button:
+            id: mode_dry
+            x: 163
+            y: 194
+            width: 147
+            height: 37
+            radius: 8
+            pad_all: 0
+            border_width: 0
+            bg_color: 0x0F766E
+            scrollable: false
+            pressed:
+              bg_color: 0x64748B
+              border_color: 0xFFFFFF
+              border_width: 3
+            widgets:
+              - label:
+                  align: CENTER
+                  text: "Dry"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - homeassistant.action:
+                  action: climate.set_hvac_mode
+                  data:
+                    entity_id: climate.ac_example
+                    hvac_mode: "dry"
+    - id: cal_x2d
+      bg_color: 0x101827
+      pad_all: 0
+      scrollable: false
+      widgets:
+        - button:
+            id: tornar_x2d
+            x: 8
+            y: 6
+            width: 54
+            height: 39
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            shadow_width: 0
+            bg_color: 0x334155
+            scrollable: false
+            pressed:
+              bg_color: 0x475569
+              border_color: 0xFFFFFF
+              border_width: 2
+            widgets:
+              - label:
+                  id: txt_tornar_x2d
+                  align: CENTER
+                  text: "<"
+                  text_font: montserrat_22
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - lvgl.page.show: principal
+        - label:
+            id: ambient12
+            y: 16
+            align: TOP_MID
+            text: "Casa  --.- °C"
+            text_font: montserrat_16
+            text_color: 0xF1F5F9
+            clickable: false
+        - button:
+            id: manual12
+            x: 229
+            y: 6
+            width: 83
+            height: 39
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            shadow_width: 0
+            bg_color: 0x334155
+            scrollable: false
+            pressed:
+              bg_color: 0x475569
+              border_color: 0xFFFFFF
+              border_width: 2
+            widgets:
+              - label:
+                  id: txt_manual12
+                  align: CENTER
+                  text: "Manual"
+                  text_font: montserrat_14
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - lvgl.page.show: cedir12
+        - button:
+            id: dia12
+            x: 8
+            y: 51
+            width: 148
+            height: 38
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            shadow_width: 0
+            bg_color: 0x334155
+            scrollable: false
+            pressed:
+              bg_color: 0x475569
+              border_color: 0xFFFFFF
+              border_width: 2
+            widgets:
+              - label:
+                  id: txt_dia12
+                  align: CENTER
+                  text: "Dia / HA"
+                  text_font: montserrat_14
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - lambda: if (!id(aplicar_x2d).is_running()) { id(nit_sel) = false; id(edit14)=-1; }
+              - script.execute: dibuix_x2d
+        - button:
+            id: nit12
+            x: 164
+            y: 51
+            width: 148
+            height: 38
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            shadow_width: 0
+            bg_color: 0x334155
+            scrollable: false
+            pressed:
+              bg_color: 0x475569
+              border_color: 0xFFFFFF
+              border_width: 2
+            widgets:
+              - label:
+                  id: txt_nit12
+                  align: CENTER
+                  text: "Nit fixa"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - lambda: if (!id(aplicar_x2d).is_running()) { id(nit_sel) = true; id(edit14)=-1; }
+              - script.execute: dibuix_x2d
+        - button:
+            id: menys12
+            x: 8
+            y: 96
+            width: 58
+            height: 50
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            shadow_width: 0
+            bg_color: 0x334155
+            scrollable: false
+            pressed:
+              bg_color: 0x475569
+              border_color: 0xFFFFFF
+              border_width: 2
+            widgets:
+              - label:
+                  id: txt_menys12
+                  align: CENTER
+                  text: "-"
+                  text_font: montserrat_26
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - lambda: |-
+                  if (id(aplicar_x2d).is_running()) return;
+                  float &v=id(edit14);
+                  if (!(v>=15)) v=id(nit_sel)?id(nit14).state:id(dia14).state;
+                  if (!std::isfinite(v)) return;
+                  v = std::min(25.0f, std::max(15.0f, v - 0.5f));
+              - script.execute: dibuix_x2d
+        - button:
+            id: mes12
+            x: 254
+            y: 96
+            width: 58
+            height: 50
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            shadow_width: 0
+            bg_color: 0x334155
+            scrollable: false
+            pressed:
+              bg_color: 0x475569
+              border_color: 0xFFFFFF
+              border_width: 2
+            widgets:
+              - label:
+                  id: txt_mes12
+                  align: CENTER
+                  text: "+"
+                  text_font: montserrat_26
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - lambda: |-
+                  if (id(aplicar_x2d).is_running()) return;
+                  float &v=id(edit14);
+                  if (!(v>=15)) v=id(nit_sel)?id(nit14).state:id(dia14).state;
+                  if (!std::isfinite(v)) return;
+                  v = std::min(25.0f, std::max(15.0f, v + 0.5f));
+              - script.execute: dibuix_x2d
+        - label:
+            id: valor12
+            y: 100
+            align: TOP_MID
+            text: "--.- °C"
+            text_font: montserrat_32
+            text_color: 0xF1F5F9
+            clickable: false
+        - label:
+            id: estat12
+            y: 153
+            align: TOP_MID
+            text: "Esperant Home Assistant"
+            text_font: montserrat_14
+            text_color: 0xC5D8F3
+            clickable: false
+        - label:
+            id: nota12
+            y: 171
+            align: TOP_MID
+            text: ""
+            text_font: montserrat_12
+            text_color: 0xFBBF77
+            clickable: false
+        - button:
+            id: apagar12
+            x: 8
+            y: 190
+            width: 115
+            height: 43
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            shadow_width: 0
+            bg_color: 0x933447
+            scrollable: false
+            pressed:
+              bg_color: 0x475569
+              border_color: 0xFFFFFF
+              border_width: 2
+            widgets:
+              - label:
+                  id: txt_apagar12
+                  align: CENTER
+                  text: "Apagat"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - script.execute: apagar_x2d
+        - button:
+            id: aplicar12
+            x: 130
+            y: 190
+            width: 182
+            height: 43
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            shadow_width: 0
+            bg_color: 0x116456
+            scrollable: false
+            pressed:
+              bg_color: 0x475569
+              border_color: 0xFFFFFF
+              border_width: 2
+            widgets:
+              - label:
+                  id: txt_aplicar12
+                  align: CENTER
+                  text: "Aplicar horari"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - script.execute: aplicar_x2d
+    - id: cedir12
+      bg_color: 0x101827
+      pad_all: 0
+      scrollable: false
+      widgets:
+        - label:
+            id: cab12
+            y: 9
+            align: TOP_MID
+            text: "Manual  /  TYBOX"
+            text_font: montserrat_20
+            text_color: 0xF1F5F9
+            clickable: false
+        - label:
+            id: consell12_0
+            y: 41
+            align: TOP_MID
+            text: "Atura el control digital i envia OFF."
+            text_font: montserrat_14
+            text_color: 0xCFDAEE
+            clickable: false
+        - label:
+            id: consell12_1
+            y: 63
+            align: TOP_MID
+            text: "Espera 10 s i comprova el rele."
+            text_font: montserrat_14
+            text_color: 0xCFDAEE
+            clickable: false
+        - label:
+            id: consell12_2
+            y: 85
+            align: TOP_MID
+            text: "El TYBOX necessita piles."
+            text_font: montserrat_14
+            text_color: 0xFBBF77
+            clickable: false
+        - label:
+            id: consell12_3
+            y: 107
+            align: TOP_MID
+            text: "Confirma que respon abans"
+            text_font: montserrat_14
+            text_color: 0xCFDAEE
+            clickable: false
+        - label:
+            id: consell12_4
+            y: 129
+            align: TOP_MID
+            text: "de deixar-li el control."
+            text_font: montserrat_14
+            text_color: 0xCFDAEE
+            clickable: false
+        - label:
+            id: ultim_tybox
+            y: 161
+            align: TOP_MID
+            text: "TYBOX   --"
+            text_font: montserrat_12
+            text_color: 0x96E4D1
+            clickable: false
+        - button:
+            id: cancel12
+            x: 8
+            y: 184
+            width: 110
+            height: 46
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            shadow_width: 0
+            bg_color: 0x334155
+            scrollable: false
+            pressed:
+              bg_color: 0x475569
+              border_color: 0xFFFFFF
+              border_width: 2
+            widgets:
+              - label:
+                  id: txt_cancel12
+                  align: CENTER
+                  text: "Tornar"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - lvgl.page.show: cal_x2d
+        - button:
+            id: cedeix12
+            x: 125
+            y: 184
+            width: 187
+            height: 46
+            radius: 10
+            pad_all: 0
+            border_width: 0
+            shadow_width: 0
+            bg_color: 0x933447
+            scrollable: false
+            pressed:
+              bg_color: 0x475569
+              border_color: 0xFFFFFF
+              border_width: 2
+            widgets:
+              - label:
+                  id: txt_cedeix12
+                  align: CENTER
+                  text: "Aturar i cedir"
+                  text_font: montserrat_16
+                  text_color: 0xFFFFFF
+                  clickable: false
+            on_click:
+              - script.execute: manual_x2d
+    - id: salvapantalles
+      bg_color: 0x000000
+      pad_all: 0
+      scrollable: false
+      widgets:
+        - button:
+            id: wake_screen
+            shadow_width: 0
+            x: 0
+            y: 0
+            width: 320
+            height: 240
+            radius: 0
+            pad_all: 0
+            border_width: 0
+            bg_color: 0x000000
+            scrollable: false
+            pressed:
+              bg_color: 0x152033
+              border_color: 0xFFFFFF
+              border_width: 3
+            widgets:
+              - label:
+                  id: text_hora
+                  y: 14
+                  align: TOP_MID
+                  text: "--:--"
+                  text_font: montserrat_48
+                  text_color: 0xFFFFFF
+                  clickable: false
+              - label:
+                  id: weather_symbol
+                  align: CENTER
+                  x: -72
+                  y: 1
+                  text: "\U000F05D6"
+                  text_font: weather_icons
+                  text_color: 0x94A3B8
+                  clickable: false
+              - label:
+                  id: text_exterior
+                  align: CENTER
+                  x: 45
+                  y: 1
+                  text: "--.- °C"
+                  text_font: montserrat_28
+                  text_color: 0xCBD5E1
+                  clickable: false
+              - label:
+                  id: text_temps
+                  y: 172
+                  align: TOP_MID
+                  text: "Connecting..."
+                  text_font: montserrat_16
+                  text_color: 0x94A3B8
+                  clickable: false
+              - label:
+                  y: -15
+                  align: BOTTOM_MID
+                  text: "Tap to wake"
+                  text_font: montserrat_12
+                  text_color: 0x64748B
+                  clickable: false
+            on_click:
+              - script.execute: despertar_pantalla
